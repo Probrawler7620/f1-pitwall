@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F1 Pitwall</title>
+<style>body{background:#0d0f14;color:#eee;font:14px monospace;margin:12px}table{border-collapse:collapse;width:100%}td,th{padding:3px 8px;text-align:right;border-bottom:1px solid #262a35}.me{background:#2b3350}#wrap{overflow-x:auto}pre{font-size:16px;white-space:pre-wrap}</style>
+<div id="state">Connecting…</div><pre id="top"></pre><pre id="car"></pre><div id="wrap"><table id="board"></table></div><pre id="log"></pre>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $ = (i) => document.getElementById(i);
+const [id, hex] = location.hash.slice(1).split('.');
+const cars = Array.from({ length: 22 }, () => ({}));
+const me = {}; let player = 0, session = '', events = [];
+const TYRE = { 16: 'S', 17: 'M', 18: 'H', 7: 'I', 8: 'W' };
+const time = (ms) => ms ? `${Math.floor(ms / 60000)}:${(ms % 60000 / 1000).toFixed(3).padStart(6, '0')}` : '-';
+
+function read(d) {
+  const u8 = (o) => d.getUint8(o), u16 = (o) => d.getUint16(o, true), u32 = (o) => d.getUint32(o, true), f = (o) => d.getFloat32(o, true);
+  if (u16(0) !== 2025) { $('state').textContent = 'Set UDP Format to 2025 in F1 25'; return; }
+  const type = u8(6); player = u8(27);
+  const each = (size, fn, start = 29) => cars.forEach((c, i) => fn(c, start + i * size, i));
+  if (type === 1) session = `Lap total ${u8(32)} · Track ${d.getInt8(30)}°C · Air ${d.getInt8(31)}°C · ${['Clear', 'Light cloud', 'Overcast', 'Light rain', 'Heavy rain', 'Storm'][u8(29)]}`;
+  if (type === 2) each(57, (c, o) => Object.assign(c, { last: u32(o), gap: u8(o + 19) * 60 + u16(o + 17) / 1000, pos: u8(o + 32), lap: u8(o + 33), pit: u8(o + 34) }));
+  if (type === 3) events = [String.fromCharCode(u8(29), u8(30), u8(31), u8(32)), ...events].filter((e) => e !== 'BUTN').slice(0, 5);
+  if (type === 4) each(57, (c, o) => c.name = new TextDecoder().decode(new Uint8Array(d.buffer, o + 7, 32)).split('\0')[0], 30);
+  if (type === 7) each(55, (c, o, i) => {
+    c.tyre = TYRE[u8(o + 26)] || '?'; c.age = u8(o + 27);
+    if (i === player) Object.assign(me, { fuel: f(o + 13), ers: f(o + 37) / 4e6 * 100 });
+  });
+  if (type === 6) { const o = 29 + player * 60; Object.assign(me, {
+    speed: u16(o), gear: d.getInt8(o + 15), rpm: u16(o + 16), thr: f(o + 2) * 100, brk: f(o + 10) * 100,
+    temps: [0, 1, 2, 3].map((i) => u8(o + 30 + i)) }); }
+  if (type === 10) { const o = 29 + player * 46; Object.assign(me, {
+    wear: [0, 1, 2, 3].map((i) => Math.round(f(o + i * 4))), wing: [u8(o + 28), u8(o + 29), u8(o + 30)], engine: u8(o + 37) }); }
+}
+
+setInterval(() => {
+  const n = (v, p = 0) => v === undefined ? '-' : v.toFixed(p);
+  $('top').textContent = session;
+  $('car').textContent = `${n(me.speed)} km/h  gear ${n(me.gear)}  ${n(me.rpm)} rpm  thr ${n(me.thr)}%  brk ${n(me.brk)}%
+Fuel ${n(me.fuel, 2)} laps spare  ERS ${n(me.ers)}%
+Tyres RL RR FL FR: temp ${me.temps || '-'} · wear% ${me.wear || '-'}
+Damage: wings FL/FR/R ${me.wing || '-'} · engine ${n(me.engine)}%`;
+  const head = '<tr><th>P<th>Driver<th>Lap<th>Last<th>Gap<th>Tyre<th>Age<th>Pit';
+  $('board').innerHTML = head;
+  cars.map((c, i) => [c, i]).filter(([c]) => c.pos).sort((a, b) => a[0].pos - b[0].pos).forEach(([c, i]) => {
+    const row = $('board').insertRow(); if (i === player) row.className = 'me';
+    [c.pos, c.name || 'Car ' + i, c.lap, time(c.last), '+' + c.gap.toFixed(3), c.tyre || '-', c.age ?? '-', c.pit ? 'PIT' : '']
+      .forEach((v) => row.insertCell().textContent = v);
+  });
+  $('log').textContent = events.join('  ');
+}, 250);
+
+(async () => {
+  if (!hex) { $('state').textContent = 'Open the link shared from the app'; return; }
+  const key = await crypto.subtle.importKey('raw', new Uint8Array(hex.match(/../g).map((x) => parseInt(x, 16))), 'AES-GCM', false, ['decrypt']);
+  const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+  client.on('connect', () => { client.subscribe('f1pw/' + id); $('state').textContent = 'Waiting for data…'; });
+  client.on('close', () => $('state').textContent = 'Reconnecting…');
+  client.on('message', async (_, m) => {
+    try {
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: m.subarray(0, 12) }, key, m.subarray(12));
+      $('state').textContent = 'LIVE';
+      read(new DataView(plain));
+    } catch {}
+  });
+})();
+</script>
