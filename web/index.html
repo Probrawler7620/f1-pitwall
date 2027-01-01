@@ -154,18 +154,18 @@ function store(){try{localStorage.setItem('f1tracks2',JSON.stringify(DATA))}catc
 function save(blob,n){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=n;a.click()}
 let track='',session={},pos=[],rec=null,redrawn={};
 function use(name){if(!TRACKS[name]&&!apply(name))return;if(![...$('pick').options].some((o)=>o.value===name))$('pick').add(new Option(name));track=name;$('pick').value=name;apply(name);load(name);draw()}
-let uid=0n,motionFrame=-1;
+let uid=0n,motionFrame=-1,tt=false;
 function read(d){
   const u8=(o)=>d.getUint8(o),u16=(o)=>d.getUint16(o,true),u32=(o)=>d.getUint32(o,true),f=(o)=>d.getFloat32(o,true);
   const fmt=u16(0);if(fmt!==2025&&fmt!==2026)return;
   const N=fmt===2026,type=u8(6),me=u8(27),frame=u32(19),each=(n,fn,s=29)=>cars.forEach((c,i)=>{if(s+i*n+n<=d.byteLength)fn(c,s+i*n,i)});
-  $('year').value=N?'2026':$('year').value;
   const id=d.getBigUint64(7,true);
   if(!id)return;
   if(id!==uid){uid=id;LAPS.forEach((r)=>Object.assign(r,{pb:[1e9,1e9,1e9,1e9],last:null,cur:null}));SB.fill(1e9);MB[0]={};MB[1]=[];cars.forEach((c)=>{c.term=c.ot=false;c.max=c.best=0;c.seen=undefined})}
   if(type===1){
     const name=IDS[d.getInt8(36)];if(!name)return;
     session={len:u16(33),laps:u8(32)};
+    tt=u8(35)===18;$('year').value=u8(37)===13?'2026':'2025';
     const D=DATA[name]??={trace:{},drs:{}};Object.assign(D,{length:session.len,s2:f(745),s3:f(749)});
     if(N){const zones=(at)=>Array.from({length:Math.min(u8(at),8)},(_,i)=>[f(at+1+i*8),f(at+5+i*8)]);
       const aero=zones(u8(753)&&u8(819)?819:754),had=JSON.stringify(D.aero);D.aero=aero;if(had!==JSON.stringify(aero)&&name===track)use(name)}
@@ -174,7 +174,7 @@ function read(d){
   if(type===0){motionFrame=frame;each(N?54:60,(c,o,i)=>pos[i]=[Math.round(f(o)),Math.round(f(o+8))])}
   if(type===2&&session.len)each(57,(c,o,i)=>{
     const dist=f(o+20),D=DATA[track],result=u8(o+45);
-    Object.assign(c,{pos:u8(o+32),lap:u8(o+33),st:u8(o+35),front:u8(o+16)*60+u16(o+14)/1000,gap:u8(o+19)*60+u16(o+17)/1000});
+    Object.assign(c,{pos:tt?(i===me?1:0):result>=2?u8(o+32):0,lap:u8(o+33),st:u8(o+35),front:u8(o+16)*60+u16(o+14)/1000,gap:u8(o+19)*60+u16(o+17)/1000});
     if(result===4||result===7)c.term=true;
     c.d=c.lap+Math.max(0,dist)/session.len+start;
     liveLap(c,i,d,o);
@@ -214,14 +214,31 @@ async function goLive(){
   const bar=document.querySelector('header'),btn=(t,fn)=>{const b=document.createElement('button');b.textContent=t;b.className='act';b.onclick=()=>fn(b);bar.insertBefore(b,bar.lastElementChild)};
   btn('Export tracks',()=>save(new Blob([JSON.stringify(DATA)]),'tracks.json'));
   btn('Record',(b)=>{if(rec){save(new Blob(rec),'session.f1rec');rec=null;b.textContent='Record'}else{rec=[];b.textContent='Stop + save'}});
+  let direct=false;
+  const link=document.createElement('span');link.textContent=LAN?'Wi-Fi':'Relay (slow)';document.getElementById('cond').append(link);
   const take=(b)=>{if(rec)rec.push(new Uint16Array([b.byteLength]),b);read(new DataView(b))};
   if(LAN){const open=()=>{const ws=new WebSocket('ws://'+location.host);ws.binaryType='arraybuffer';ws.onmessage=(e)=>take(e.data);ws.onclose=()=>setTimeout(open,1000)};open()}
   else{
-    const key=await crypto.subtle.importKey('raw',new Uint8Array(HEX.match(/../g).map((x)=>parseInt(x,16))),'AES-GCM',false,['decrypt']);
+    const key=await crypto.subtle.importKey('raw',new Uint8Array(HEX.match(/../g).map((x)=>parseInt(x,16))),'AES-GCM',false,['decrypt','encrypt']);
     const client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-    client.on('connect',()=>client.subscribe('f1pw/'+ID));
+    const vid=Math.random().toString(36).slice(2,10),topic='f1pw/'+ID;let pc=null;
+    async function dial(){
+      if(direct||!client.connected)return;
+      pc?.close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+      const ch=pc.createDataChannel('t',{ordered:false,maxRetransmits:0});ch.binaryType='arraybuffer';
+      ch.onopen=()=>{direct=true;link.textContent='Direct'};ch.onclose=()=>{direct=false;link.textContent='Relay (slow)'};ch.onmessage=(e)=>take(e.data);
+      pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)){direct=false;link.textContent='Relay (slow)'}};
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise((done)=>{pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&done();setTimeout(done,1500)});
+      const iv=crypto.getRandomValues(new Uint8Array(12)),body=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify({vid,sdp:pc.localDescription.sdp}))));
+      const msg=new Uint8Array(12+body.length);msg.set(iv);msg.set(body,12);
+      client.publish(topic+'/offer',btoa(String.fromCharCode(...msg)));
+    }
+    client.on('connect',()=>{client.subscribe(topic);client.subscribe(topic+'/answer/'+vid);dial()});
+    setInterval(dial,8000);
     let chain=Promise.resolve();
-    client.on('message',(_,m)=>{chain=chain.then(async()=>{const z=await crypto.subtle.decrypt({name:'AES-GCM',iv:m.subarray(0,12)},key,m.subarray(12));
+    client.on('message',(t,m)=>{if(t!==topic){crypto.subtle.decrypt({name:'AES-GCM',iv:m.subarray(0,12)},key,m.subarray(12)).then((p)=>pc.setRemoteDescription({type:'answer',sdp:new TextDecoder().decode(p)})).catch(()=>{});return}
+      if(direct)return;chain=chain.then(async()=>{const z=await crypto.subtle.decrypt({name:'AES-GCM',iv:m.subarray(0,12)},key,m.subarray(12));
       take(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer())}).catch(()=>{})});
   }
   setInterval(()=>{tower();if(session.laps){$('lap').textContent=Math.max(1,...cars.map((c)=>c.lap||0));$('lap').nextSibling.textContent=' / '+session.laps}store()},250);

@@ -9,6 +9,8 @@ import okio.ByteString.Companion.toByteString
 import okio.ByteString
 import java.io.ByteArrayOutputStream
 import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
 import java.util.zip.DeflaterOutputStream
 import javax.crypto.spec.SecretKeySpec
 import java.net.DatagramPacket
@@ -49,6 +51,18 @@ class RelayService : Service() {
         val secret = SecretKeySpec(prefs.getString("key", "")!!.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), "AES")
 
         lan = LanServer(assets)
+        peers = Peers(this) { vid, sdp -> ws?.send(mqtt(0x30, text("$topic/answer/$vid") + seal(sdp.toByteArray(), secret))) }
+        onOffer = { text64 ->
+            try {
+                val data = android.util.Base64.decode(text64, android.util.Base64.DEFAULT)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, data, 0, 12))
+                val json = JSONObject(String(cipher.doFinal(data, 12, data.size - 12)))
+                peers.offer(json.getString("vid"), json.getString("sdp"))
+            } catch (_: Exception) {}
+        }
+        offerTopic = "$topic/offer"
+        ws = client.newWebSocket(Request.Builder().url("wss://broker.emqx.io:8084/mqtt").header("Sec-WebSocket-Protocol", "mqtt").build(), listener)
         thread {
             try {
                 val request = Request.Builder().url("wss://broker.emqx.io:8084/mqtt")
@@ -61,14 +75,16 @@ class RelayService : Service() {
                 while (running) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     udp.receive(packet)
-                    lan.send(buffer.copyOf(packet.length))
+                    val copy = buffer.copyOf(packet.length)
+                    lan.send(copy)
+                    peers.send(copy)
                     if (packet.length < 30) continue
                     val now = System.currentTimeMillis()
                     if (ws == null && now >= retryAt) {
                         retryAt = now + 3000
                         ws = client.newWebSocket(request, listener)
                     }
-                    status = "UDP packets: ${++count}\nInternet: ${if (online) "connected" else "offline"}"
+                    status = "UDP packets: ${++count}\nInternet: ${if (online) "connected" else "offline"}\nDirect viewers: ${peers.open()}"
                     val s = ws ?: continue
                     if (!online || s.queueSize() > 256_000) continue
                     // 60 Hz for motion and car telemetry, 10 Hz for the rest (per car for history and tyre sets); events always
@@ -90,6 +106,22 @@ class RelayService : Service() {
     }
 
     private lateinit var lan: LanServer
+    private lateinit var peers: Peers
+    private var onOffer: (ByteArray) -> Unit = {}
+    private var offerTopic = ""
+    private fun seal(data: ByteArray, secret: SecretKeySpec): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secret)
+        return cipher.iv + cipher.doFinal(data)
+    }
+    // one MQTT PUBLISH (QoS 0) per WebSocket frame
+    private fun published(m: ByteArray) {
+        var i = 1
+        while (m[i].toInt() and 0x80 != 0) i++
+        i++
+        val n = ((m[i].toInt() and 0xff) shl 8) or (m[i + 1].toInt() and 0xff)
+        if (String(m, i + 2, n) == offerTopic) onOffer(m.copyOfRange(i + 2 + n, m.size))
+    }
     private fun deflate(data: ByteArray, length: Int): ByteArray {
         val out = ByteArrayOutputStream()
         DeflaterOutputStream(out).use { it.write(data, 0, length) }
@@ -112,7 +144,10 @@ class RelayService : Service() {
             val id = "f1pw" + System.nanoTime().toString(36)
             webSocket.send(mqtt(0x10, text("MQTT") + byteArrayOf(4, 2, 0, 0) + text(id)))
         }
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) { if (bytes[0] == 0x20.toByte()) online = true }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) { if (bytes[0] == 0x20.toByte()) {
+                online = true
+                webSocket.send(mqtt(0x82, byteArrayOf(0, 1) + text(offerTopic) + byteArrayOf(0)))
+            } else if ((bytes[0].toInt() and 0xf0) == 0x30) published(bytes.toByteArray()) }
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); drop(webSocket) }
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = drop(webSocket)
     }
@@ -121,6 +156,7 @@ class RelayService : Service() {
     override fun onDestroy() {
         running = false
         lan.close()
+        peers.close()
         socket?.close()
         ws?.cancel()
         wifiLock?.release()
