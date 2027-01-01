@@ -141,58 +141,92 @@ const teams={VER:'#3671c6',TSU:'#3671c6',NOR:'#ff8000',PIA:'#ff8000',LEC:'#e8002
 const order='NOR PIA VER LEC RUS HAM ANT ALB ALO SAI HAD GAS HUL TSU OCO LAW BEA STR BOR COL'.split(' ');
 const cars=order.map((c,i)=>({c,col:teams[c],d:14-i*.028-(i%3)*.006,last:82.4+(i*7%13)/10,ty:i%3?['M','#e8b500']:['H','#9aa4b5'],age:3+i*5%12,st:i%4?0:1}));
 cars[1].d=cars[0].d-.0085;
-const [ID,HEX]=location.hash.slice(1).split('.'), LIVE=!!HEX;
+const [ID,HEX]=location.hash.slice(1).split('.'), LAN=location.protocol==='http:'&&location.port==='8080', LIVE=LAN||!!HEX;
 const DATA={}, IDS={0:'Melbourne',2:'Shanghai',3:'Bahrain',4:'Catalunya',5:'Monaco',6:'Montreal',7:'Silverstone',9:'Hungaroring',10:'Spa',11:'Monza',12:'Singapore',13:'Suzuka',14:'Abu Dhabi',15:'Austin',16:'Interlagos',17:'Austria',19:'Mexico',20:'Baku',26:'Zandvoort',27:'Imola',29:'Jeddah',30:'Miami',31:'Las Vegas',32:'Lusail'};
 const TEAM=['#27d8c0','#e8002d','#3671c6','#1e8bff','#229971','#ff87bc','#6c8cff','#9aa0a6','#ff8000','#8fd14f'];
 function apply(name){
   const D=DATA[name];if(!D||Object.keys(D.trace).length<390)return false;
-  const pts=Object.keys(D.trace).map(Number).sort((a,b)=>a-b).map((k)=>D.trace[k].join(' '));
-  TRACKS[name]=`<path d="M${pts.join('L')}Z" style="fill:none;stroke:#fff"/>`;return D;
+  const raw=Object.keys(D.trace).map(Number).sort((a,b)=>a-b).map((k)=>D.trace[k]),xs=raw.map((p)=>p[0]),zs=raw.map((p)=>p[1]),x0=Math.min(...xs),z0=Math.min(...zs);
+  const k=460/Math.max(Math.max(...xs)-x0,Math.max(...zs)-z0);
+  TRACKS[name]=`<path d="M${raw.map((p)=>((p[0]-x0)*k).toFixed(1)+' '+((p[1]-z0)*k).toFixed(1)).join('L')}Z" style="fill:none;stroke:#fff"/>`;return D;
 }
-function store(){try{localStorage.setItem('f1tracks',JSON.stringify(DATA))}catch{}}
+function store(){try{localStorage.setItem('f1tracks2',JSON.stringify(DATA))}catch{}}
 function save(blob,n){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=n;a.click()}
 let track='',session={},pos=[],rec=null,redrawn={};
 function use(name){if(!TRACKS[name]&&!apply(name))return;if(![...$('pick').options].some((o)=>o.value===name))$('pick').add(new Option(name));track=name;$('pick').value=name;apply(name);load(name);draw()}
+let uid=0n,motionFrame=-1;
 function read(d){
-  const u8=(o)=>d.getUint8(o),u16=(o)=>d.getUint16(o,true),f=(o)=>d.getFloat32(o,true);
-  if(u16(0)!==2025)return;
-  const type=u8(6),me=u8(27),each=(n,fn,s=29)=>cars.forEach((c,i)=>fn(c,s+i*n,i));
+  const u8=(o)=>d.getUint8(o),u16=(o)=>d.getUint16(o,true),u32=(o)=>d.getUint32(o,true),f=(o)=>d.getFloat32(o,true);
+  const fmt=u16(0);if(fmt!==2025&&fmt!==2026)return;
+  const N=fmt===2026,type=u8(6),me=u8(27),frame=u32(19),each=(n,fn,s=29)=>cars.forEach((c,i)=>{if(s+i*n+n<=d.byteLength)fn(c,s+i*n,i)});
+  $('year').value=N?'2026':$('year').value;
+  const id=d.getBigUint64(7,true);
+  if(!id)return;
+  if(id!==uid){uid=id;LAPS.forEach((r)=>Object.assign(r,{pb:[1e9,1e9,1e9,1e9],last:null,cur:null}));SB.fill(1e9);MB[0]={};MB[1]=[];cars.forEach((c)=>{c.term=c.ot=false;c.max=c.best=0;c.seen=undefined})}
   if(type===1){
     const name=IDS[d.getInt8(36)];if(!name)return;
     session={len:u16(33),laps:u8(32)};
-    const D=DATA[name]??={trace:{},drs:{}};Object.assign(D,{length:session.len,s2:f(d.byteLength-8),s3:f(d.byteLength-4)});
+    const D=DATA[name]??={trace:{},drs:{}};Object.assign(D,{length:session.len,s2:f(745),s3:f(749)});
+    if(N){const zones=(at)=>Array.from({length:Math.min(u8(at),8)},(_,i)=>[f(at+1+i*8),f(at+5+i*8)]);
+      const aero=zones(u8(753)&&u8(819)?819:754),had=JSON.stringify(D.aero);D.aero=aero;if(had!==JSON.stringify(aero)&&name===track)use(name)}
     if(name!==track){TRACKS[name]??='<path d="M0 0h400v400H0Z" style="fill:none;stroke:#fff"/>';use(name)}
   }
-  if(type===0)each(60,(c,o,i)=>pos[i]=[Math.round(f(o)),Math.round(f(o+8))]);
+  if(type===0){motionFrame=frame;each(N?54:60,(c,o,i)=>pos[i]=[Math.round(f(o)),Math.round(f(o+8))])}
   if(type===2&&session.len)each(57,(c,o,i)=>{
-    const dist=f(o+20),D=DATA[track];
-    Object.assign(c,{pos:u8(o+32),lap:u8(o+33),st:u8(o+35),last:d.getUint32(o,true)/1000,front:u8(o+16)*60+u16(o+14)/1000,gap:u8(o+19)*60+u16(o+17)/1000});
-    if(c.last)c.best=Math.min(c.best||1e9,c.last);
+    const dist=f(o+20),D=DATA[track],result=u8(o+45);
+    Object.assign(c,{pos:u8(o+32),lap:u8(o+33),st:u8(o+35),front:u8(o+16)*60+u16(o+14)/1000,gap:u8(o+19)*60+u16(o+17)/1000});
+    if(result===4||result===7)c.term=true;
     c.d=c.lap+Math.max(0,dist)/session.len+start;
     liveLap(c,i,d,o);
+    liveLap(c,i,d,o);
     c.bin=dist>=0?Math.floor(dist/session.len*400):-1;
-    if(D&&pos[i]&&c.bin>=0&&c.bin<400&&!u8(o+34)){D.trace[c.bin]??=pos[i];const n=Object.keys(D.trace).length;if(n>=390&&!redrawn[track]){redrawn[track]=1;store();use(track)}}
+    // the map is traced from your own car only, on track, with position and distance from the same frame
+    if(i===me&&D&&pos[i]&&frame===motionFrame&&c.bin>=0&&c.bin<400&&!u8(o+34)&&u8(o+44)){
+      const near=D.trace[c.bin-1]||D.trace[c.bin+1];
+      if(!near||Math.hypot(near[0]-pos[i][0],near[1]-pos[i][1])<60)D.trace[c.bin]??=pos[i];
+      if(Object.keys(D.trace).length>=390&&!redrawn[track]){redrawn[track]=1;store();use(track)}}
   });
-  if(type===4)each(57,(c,o)=>{c.name=new TextDecoder().decode(new Uint8Array(d.buffer,o+7,32)).split('\0')[0];c.col=TEAM[u8(o+3)]||'#9aa0a6';FULL[c.c]=c.name||'Car '+(+c.c.slice(1)+1);dots[+c.c.slice(1)]?.replaceChildren(...dotParts(c))},30);
-  if(type===6)each(60,(c,o)=>{c.max=Math.max(c.max||0,u16(o));Object.assign(c.t,{speed:u16(o),thr:f(o+2),brk:f(o+10),gear:d.getInt8(o+15),rpm:u16(o+16),straight:!!u8(o+18)});if(u8(o+18)&&DATA[track]&&c.bin>=0)DATA[track].drs[c.bin]=1});
-  if(type===7){each(55,(c,o)=>{const e=Math.round(f(o+37)/4e4),m=u8(o+41);Object.assign(c,{ty:[{16:'S',17:'M',18:'H',7:'I',8:'W'}[u8(o+26)]||'?'],age:u8(o+27)});Object.assign(c.t,{harv:e>c.t.ers,ers:e,mode:m})});
-    const fl=d.getInt8(29+me*55+28),el=document.querySelector('.flag');el.textContent=fl===3?'YELLOW FLAG':fl===2?'BLUE FLAG':'GREEN FLAG';el.style.color=fl===3?'#FACC15':fl===2?'#3d9bff':''}
-  if(type===10)each(46,(c,o)=>{c.t.wear=[2,3,0,1].map((k)=>Math.round(f(o+k*4)));c.t.dmg={fwl:u8(o+28),fwr:u8(o+29),rw:u8(o+30),floorl:u8(o+31),floorr:u8(o+31),diff:u8(o+32),podl:u8(o+33),podr:u8(o+33),gbox:u8(o+36),eng:u8(o+37)}});
+  if(type===3&&String.fromCharCode(u8(29),u8(30),u8(31),u8(32))==='RTMT'&&cars[u8(33)]&&u8(34)===3)cars[u8(33)].term=true;
+  if(type===4){const step=N?60:57;each(step,(c,o)=>{
+    const name=o+(N?10:7),col=o+(N?47:44);
+    c.name=new TextDecoder().decode(new Uint8Array(d.buffer,d.byteOffset+name,32)).split('\0')[0];
+    if(u8(col))c.col=`rgb(${u8(col+1)},${u8(col+2)},${u8(col+3)})`;
+    FULL[c.c]=c.name||'Car '+(+c.c.slice(1)+1);dots[+c.c.slice(1)]?.replaceChildren(...dotParts(c))},30)}
+  if(type===6)each(N?59:60,(c,o)=>{c.max=Math.max(c.max||0,u16(o));c.max=Math.max(c.max||0,u16(o));Object.assign(c.t,{speed:u16(o),thr:f(o+2),brk:f(o+10),gear:d.getInt8(o+15),rpm:u16(o+16)});if(!N){c.t.straight=!!u8(o+18);if(u8(o+18)&&DATA[track]&&c.bin>=0)DATA[track].drs[c.bin]=1}});
+  if(N&&type===16)each(10,(c,o)=>{c.t.straight=!!u8(o);c.ot=!!(u8(o+4)||u8(o+5))});
+  if(type===7){const step=N?59:55;each(step,(c,o)=>{const e=Math.round(f(o+37)/4e4);Object.assign(c,{ty:[{16:'S',17:'M',18:'H',7:'I',8:'W'}[u8(o+26)]||'?'],age:u8(o+27)});Object.assign(c.t,{harv:e>c.t.ers,ers:e,mode:u8(o+41)})});
+    const fl=d.getInt8(29+me*step+28),el=document.querySelector('.flag');el.textContent=fl===3?'YELLOW FLAG':fl===2?'BLUE FLAG':'GREEN FLAG';el.style.color=fl===3?'#FACC15':fl===2?'#3d9bff':''}
+  if(type===10)each(46,(c,o)=>{c.t.wear=[2,3,0,1].map((k)=>Math.round(f(o+k*4)));c.t.hurt=[2,3,0,1].map((k)=>u8(o+16+k));c.t.dmg={fwl:u8(o+28),fwr:u8(o+29),rw:u8(o+30),floorl:u8(o+31),floorr:u8(o+31),diff:u8(o+32),podl:u8(o+33),podr:u8(o+33),gbox:u8(o+36),eng:u8(o+37)}});
+  // official sector and lap times, the same numbers the game shows
+  if(type===11){const i=u8(29),r=LAPS[i],n=u8(30);if(!r||!n)return;
+    const laps=Array.from({length:n},(_,k)=>{const o=36+k*14,t=(a)=>(u8(o+a+2)*60000+u16(o+a))/1000;return {v:[t(4),t(7),t(10),u32(o)/1000],ok:u8(o+13)}});
+    r.pb=[1e9,1e9,1e9,1e9];
+    laps.forEach((l)=>l.v.forEach((v,k)=>{if(v&&(l.ok&[2,4,8,1][k]))r.pb[k]=Math.min(r.pb[k],v)}));
+    r.last=[0,1,2,3].map((k)=>laps[n-1].v[k]||laps[n-2]?.v[k]||0);
+    r.cur=laps[n-1].v;cars[i].best=r.pb[3]<1e9?r.pb[3]:0;
+    for(let k=0;k<4;k++)SB[k]=Math.min(...LAPS.map((x)=>x.pb[k]));
+  }
 }
 const dotParts=(c)=>{const a=document.createElementNS(NS,'circle'),b=document.createElementNS(NS,'text');a.setAttribute('r',4);a.setAttribute('fill',c.col);b.setAttribute('x',10);b.setAttribute('y',4);b.textContent=(c.name||c.c).slice(0,3).toUpperCase();return [a,b]};
 async function goLive(){
   try{Object.assign(DATA,await (await fetch('tracks.json')).json())}catch{}
-  try{Object.assign(DATA,JSON.parse(localStorage.getItem('f1tracks')||'{}'))}catch{}
+  try{Object.assign(DATA,JSON.parse(localStorage.getItem('f1tracks2')||'{}'))}catch{}
   const bar=document.querySelector('header'),btn=(t,fn)=>{const b=document.createElement('button');b.textContent=t;b.className='act';b.onclick=()=>fn(b);bar.insertBefore(b,bar.lastElementChild)};
   btn('Export tracks',()=>save(new Blob([JSON.stringify(DATA)]),'tracks.json'));
   btn('Record',(b)=>{if(rec){save(new Blob(rec),'session.f1rec');rec=null;b.textContent='Record'}else{rec=[];b.textContent='Stop + save'}});
-  const key=await crypto.subtle.importKey('raw',new Uint8Array(HEX.match(/../g).map((x)=>parseInt(x,16))),'AES-GCM',false,['decrypt']);
-  const client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-  client.on('connect',()=>client.subscribe('f1pw/'+ID));
-  client.on('message',async(_,m)=>{try{const b=await crypto.subtle.decrypt({name:'AES-GCM',iv:m.subarray(0,12)},key,m.subarray(12));if(rec)rec.push(new Uint16Array([b.byteLength]),b);read(new DataView(b))}catch{}});
-  setInterval(()=>{tower();if(session.laps){$('lap').textContent=Math.max(1,...cars.map((c)=>c.lap||0));$('lap').nextSibling.textContent=' / '+session.laps}store()},1000);
+  const take=(b)=>{if(rec)rec.push(new Uint16Array([b.byteLength]),b);read(new DataView(b))};
+  if(LAN){const open=()=>{const ws=new WebSocket('ws://'+location.host);ws.binaryType='arraybuffer';ws.onmessage=(e)=>take(e.data);ws.onclose=()=>setTimeout(open,1000)};open()}
+  else{
+    const key=await crypto.subtle.importKey('raw',new Uint8Array(HEX.match(/../g).map((x)=>parseInt(x,16))),'AES-GCM',false,['decrypt']);
+    const client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+    client.on('connect',()=>client.subscribe('f1pw/'+ID));
+    let chain=Promise.resolve();
+    client.on('message',(_,m)=>{chain=chain.then(async()=>{const z=await crypto.subtle.decrypt({name:'AES-GCM',iv:m.subarray(0,12)},key,m.subarray(12));
+      take(await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer())}).catch(()=>{})});
+  }
+  setInterval(()=>{tower();if(session.laps){$('lap').textContent=Math.max(1,...cars.map((c)=>c.lap||0));$('lap').nextSibling.textContent=' / '+session.laps}store()},250);
 }
-if(LIVE){cars.length=0;for(let i=0;i<22;i++)cars.push({c:'i'+i,col:'#9aa0a6',d:0,last:0,ty:['?'],age:0,st:0,t:{speed:0,rpm:0,gear:0,thr:0,brk:0,ers:0,mode:0,wear:[0,0,0,0],dmg:{}}})}
+if(LIVE){cars.length=0;for(let i=0;i<24;i++)cars.push({c:'i'+i,col:'#9aa0a6',d:0,last:0,ty:['?'],age:0,st:0,t:{speed:0,rpm:0,gear:0,thr:0,brk:0,ers:0,mode:0,wear:[0,0,0,0],dmg:{}}})}
 const NS='http://www.w3.org/2000/svg',$=(i)=>document.getElementById(i),map=$('map');
 let start=0,road,len,sel=LIVE?'i0':'NOR',interval=false,dots=[];
 const el=(tag,at,parent=map)=>{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);parent.append(e);return e};
@@ -214,7 +248,7 @@ const INFO={Monza:{turns:[.843,.855,.935,.055,.068,.14,.196,.385,.4,.418,.605],s
   2025:{zones:[[.225,.37],[.71,.835]],marks:[[.18,'DET 1'],[.225,'ACT 1'],[.62,'DET 2'],[.71,'ACT 2']]},
   2026:{zones:[[.71,.835],[.955,.045],[.215,.37],[.43,.575]],marks:[[.59,'OT DET'],[.665,'OT ACT']]}}};
 function mark(name){
-  const I=DATA[name]?.trace&&Object.keys(DATA[name].trace).length>=390?null:INFO[name],y=$('year').value;
+  const cap=DATA[name]?.trace&&Object.keys(DATA[name].trace).length>=390,base=INFO[name],I=cap&&base?{turns:base.turns.map((f)=>f-.708),sectors:[0,0,0,0],2025:{zones:[],marks:[]},2026:{zones:[],marks:[]}}:base&&DATA[name]?.aero?.length?{...base,2026:{...base[2026],zones:[]}}:base,y=$('year').value;
   const at=(f,o=0)=>{f=(f%1+1)%1;const a=road.getPointAtLength(f*len),b=road.getPointAtLength((f*len+1)%len),n=Math.hypot(b.x-a.x,b.y-a.y)||1;return [a.x-(b.y-a.y)/n*o,a.y+(b.x-a.x)/n*o]};
   const text=(f,o,t,col)=>{const [x,yy]=at(f,o),e=el('text',{x,y:yy,class:'lbl'});e.textContent=t;if(col)e.style.fill=col};
   const cross=(f,col,half)=>{const a=at(f,-half),b=at(f,half);el('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:col,'stroke-width':3.5})};
@@ -222,6 +256,7 @@ function mark(name){
   // Monza splits are estimates; other circuits are equal thirds until the game supplies them
   const D=DATA[name];const ends=D?.length?[start+D.s2/D.length,start+D.s3/D.length]:I?I.sectors.slice(1,3):[start+1/3,start+2/3];
   if(D)Object.keys(D.drs).forEach((k)=>{const a=at(start+k/400,9),b=at(start+(+k+1)/400,9);el('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:'#10B981','stroke-width':3})});
+  (y==='2026'&&DATA[name]?.aero||[]).forEach(([a,b])=>{if(b<a)b+=1;const pts=[];for(let f=a;f<b;f+=.004)pts.push(at(start+f,9));pts.push(at(start+b,9));el('polyline',{points:pts.join(' '),fill:'none',stroke:'#10B981','stroke-width':3})});
   ends.forEach((f,i)=>{cross(f,'#fff',13);text(f,24,'S'+(i+1))});
   if(I){I[y].zones.forEach(([a,b])=>{if(b<a)b+=1;const pts=[];for(let f=a;f<b;f+=.004)pts.push(at(f,9));pts.push(at(b,9));el('polyline',{points:pts.join(' '),fill:'none',stroke:'#10B981','stroke-width':3})});
     I.turns.forEach((f,i)=>text(f,i%2?17:-17,'T'+(i+1)));
@@ -290,13 +325,13 @@ function telemetry(){
   [...$('modes').children].forEach((e,k)=>{if(k===3){e.textContent=y26&&!close?'BOOST':'OVERTAKE';}e.className=k===mode?'on':''});$('modes').style.setProperty('--m',col);
   set('ep',ers+'%');set('ej',(ers*.04).toFixed(2)+' / 4.00 MJ');set('es',(L?L.harv:brake)?'HARVESTING':'DEPLOYING');$('es').style.color=(L?L.harv:brake)?'#10B981':'#FACC15';
   [...$('batt').children].forEach((e,k)=>e.style.background=k<Math.round(ers/5)?col:'var(--line)');
-  const dmg=L?L.dmg:{fwl:i%4*9,fwr:i%3*6,podl:i%5*4,podr:i%5*4,floorl:i%7*5,floorr:i%7*5,eng:8+i,gbox:4+i%9,diff:i%3*4,rw:i%6};
+  const dmg=L?(c.term?Object.fromEntries('fwl fwr podl podr floorl floorr eng gbox diff rw'.split(' ').map((k)=>[k,100])):L.dmg):{fwl:i%4*9,fwr:i%3*6,podl:i%5*4,podr:i%5*4,floorl:i%7*5,floorr:i%7*5,eng:8+i,gbox:4+i%9,diff:i%3*4,rw:i%6};
   for(const k in dmg)paint(k,dmg[k]);
-  [0,1,2,3].forEach((n)=>{const v=L?L.wear[n]:Math.min(99,[14,11,46,42][n]+c.age*2),col=`hsl(${hue(v)} 90% 50%)`;set('p'+n,v+'%');$('r'+n).setAttribute('stroke-dasharray',`${v} 100`);$('r'+n).setAttribute('stroke',col);paint('w'+n,v)});
+  [0,1,2,3].forEach((n)=>{const v=L?L.wear[n]:Math.min(99,[14,11,46,42][n]+c.age*2),col=`hsl(${hue(v)} 90% 50%)`;set('p'+n,v+'%');$('r'+n).setAttribute('stroke-dasharray',`${v} 100`);$('r'+n).setAttribute('stroke',col);paint('w'+n,L?Math.max(v,c.term?100:L.hurt?.[n]||0):v)});
 }
 // 2026 Overtake: the gap is judged once per lap at detection, then held for the lap that starts at activation
 const within=(c)=>LIVE?c.front>0&&c.front<=1:cars.some((o)=>o!==c&&o.d>c.d&&(o.d-c.d)*82<=1);
-function latch(){
+function latch(){if(LIVE)return;
   const m=INFO[$('pick').value]?.[2026].marks,det=m?m[0][0]:start-.08,act=m?m[1][0]:start-.03;
   cars.forEach((c)=>{const a=Math.floor(c.d-det),b=Math.floor(c.d-act);
     if(c.track!==$('pick').value){c.track=$('pick').value;c.ot=c.next=within(c)}
@@ -331,27 +366,26 @@ const badge=(t)=>`<svg class="tb" viewBox="0 0 24 24" role="img" aria-label="${t
 const MB=[[],[]];  // best microsector times: session, then per car
 function liveLap(c,i,d,o){
   const u8=(k)=>d.getUint8(o+k),sec=(k)=>(u8(k+2)*60000+d.getUint16(o+k,true))/1000;
-  const now=d.getUint32(o+4,true)/1000,last=d.getUint32(o,true)/1000,lap=u8(33),r=LAPS[i],D=DATA[track],dist=d.getFloat32(o+20,true);
-  if(c.seen!==lap){
-    if(c.seen!==undefined&&lap===c.seen+1&&last&&c.s1&&c.s2){const t=[c.s1,c.s2,Math.round((last-c.s1-c.s2)*1000)/1000,last];t.forEach((v,k)=>{r.pb[k]=Math.min(r.pb[k],v);SB[k]=Math.min(SB[k],v)});r.last=t}
-    c.seen=lap;c.s1=c.s2=0;c.ms=[];c.mi=-1;
-  }
-  if(sec(8))c.s1=sec(8);if(sec(11))c.s2=sec(11);
+  const now=d.getUint32(o+4,true)/1000,lap=u8(33),D=DATA[track],dist=d.getFloat32(o+20,true);
+  if(c.seen!==lap){c.seen=lap;c.ms=[];c.mi=-1}
   const dt=u8(41),sg=u8(42);if(!dt)c.dtAt=0;else c.dtAt||=lap;if(!sg)c.sgAt=0;else c.sgAt||=lap;
   c.pen={sec:u8(38),dt,sg,warn:u8(40)};
   if(!D?.s3||dist<0)return;
   const n=MINI[track]||[7,8,5],edge=[0,D.s2,D.s3,D.length],k=dist<D.s2?0:dist<D.s3?1:2;
   const idx=n.slice(0,k).reduce((a,b)=>a+b,0)+Math.min(n[k]-1,Math.floor((dist-edge[k])/(edge[k+1]-edge[k])*n[k]));
-  if(idx===c.mi)return;
-  if(idx===c.mi+1&&c.mi>=0){const t=now-c.mt,key=track+c.mi,mine=(MB[1][i]??={});
+  if(idx===c.mi){c.pd=dist;c.pt=now;return}
+  const step=dist-c.pd,edgeAt=edge[k]+(idx-n.slice(0,k).reduce((a,b)=>a+b,0))*(edge[k+1]-edge[k])/n[k];
+  // time at the exact boundary, interpolated between the two samples around it
+  const at=step>0&&step<60?c.pt+(edgeAt-c.pd)/step*(now-c.pt):now;
+  if(idx===c.mi+1&&c.mi>=0&&c.mt!==null){const t=at-c.mt,key=track+c.mi,mine=(MB[1][i]??={});
     c.ms[c.mi]=t<=(MB[0][key]??1e9)?'sb':t<=(mine[key]??1e9)?'pb':'slow';
     MB[0][key]=Math.min(MB[0][key]??1e9,t);mine[key]=Math.min(mine[key]??1e9,t)}
-  c.mi=idx;c.mt=now;
+  c.mi=idx;c.mt=step>0&&step<60?at:null;c.pd=dist;c.pt=now;
 }
 function liveMicro(c,i){
   const n=MINI[track]||[7,8,5];let at=0;
   return n.map((bars,k)=>{const seg=Array.from({length:bars},(_,j)=>`<i class="${c.ms?.[at+j]||''}"></i>`).join('');
-    const t=[c.s1,c.s2,0][k],cl=t?(t<=SB[k]?'sb':t<=LAPS[i].pb[k]?'pb':'slow'):'';at+=bars;return `<td class="ms"><div class="seg ${cl}">${seg}</div>`}).join('');
+    const t=LAPS[i].cur?.[k],cl=t?(t<=SB[k]?'sb':t<=LAPS[i].pb[k]?'pb':'slow'):'';at+=bars;return `<td class="ms"><div class="seg ${cl}">${seg}</div>`}).join('');
 }
 const livePen=(c)=>{const p=c.pen||{},left=(at)=>Math.max(0,3-(c.lap-at));return {sec:p.sec,dt:p.dt?left(c.dtAt):0,sg:p.sg?left(c.sgAt):0,has:{dt:p.dt,sg:p.sg},warn:p.warn||0}};
 function timing(){
@@ -362,7 +396,7 @@ function timing(){
   const row=(c,cells)=>`<tr data-i="${c.c}" tabindex="0" class="${c.c===sel?'on':''}">${cells}`;
   $('tt').innerHTML=s.map((c,p)=>{
     const i=cars.indexOf(c),r=LAPS[i];
-    const cell=(k)=>{if(!r.last)return '<td>—';const v=r.last[k],cl=v<=SB[k]?'sb':v<=r.pb[k]?'pb':'slow';return `<td class="${cl}">${k===3?clock(v):v.toFixed(3)}`};
+    const cell=(k)=>{if(!r.last?.[k])return '<td>—';const v=r.last[k],cl=v<=SB[k]?'sb':v<=r.pb[k]?'pb':'slow';return `<td class="${cl}">${k===3?clock(v):v.toFixed(3)}`};
     const gap=(o)=>'+'+(!LIVE?(o.d-c.d)*82:o===s[0]&&p>1?c.gap:c.front).toFixed(3);
     return row(c,`<td class="n">${p+1}<td class="d"><i style="background:${c.col}"></i>${FULL[c.c]}<td>${p?(LIVE?'+'+c.gap.toFixed(3):gap(s[0])):'Leader'}<td>${p?gap(s[p-1]):'—'}${cell(0)}${cell(1)}${cell(2)}${cell(3)}<td>${LIVE?c.max||'—':r.max}<td>${LIVE?c.lap:Math.floor(c.d)}<td>${badge(c.ty[0])}<td>${c.age}`);
   }).join('');

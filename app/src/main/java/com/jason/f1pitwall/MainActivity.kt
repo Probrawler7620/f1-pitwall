@@ -25,7 +25,7 @@ class MainActivity : Activity() {
         status = TextView(this)
         val info = TextView(this).apply {
             textSize = 18f
-            text = "In F1 25: UDP On, IP $ip, port 20777, format 2025"
+            text = "In F1 25: UDP On, IP $ip, port 20777, format 2026, 60 Hz\n\nLaptop on the same Wi-Fi: http://$ip:8080"
         }
         fun button(label: String, action: () -> Unit) = Button(this).apply { text = label; setOnClickListener { action() } }
         val start = button("Start") { startForegroundService(Intent(this, RelayService::class.java)) }

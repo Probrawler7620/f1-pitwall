@@ -9,6 +9,7 @@ import okio.ByteString.Companion.toByteString
 import okio.ByteString
 import java.io.ByteArrayOutputStream
 import javax.crypto.Cipher
+import java.util.zip.DeflaterOutputStream
 import javax.crypto.spec.SecretKeySpec
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -47,6 +48,7 @@ class RelayService : Service() {
         val topic = "f1pw/" + prefs.getString("id", "")
         val secret = SecretKeySpec(prefs.getString("key", "")!!.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), "AES")
 
+        lan = LanServer(assets)
         thread {
             try {
                 val request = Request.Builder().url("wss://broker.emqx.io:8084/mqtt")
@@ -59,6 +61,7 @@ class RelayService : Service() {
                 while (running) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     udp.receive(packet)
+                    lan.send(buffer.copyOf(packet.length))
                     if (packet.length < 30) continue
                     val now = System.currentTimeMillis()
                     if (ws == null && now >= retryAt) {
@@ -71,11 +74,11 @@ class RelayService : Service() {
                     // 60 Hz for motion and car telemetry, 10 Hz for the rest (per car for history and tyre sets); events always
                     val type = buffer[6].toInt()
                     val slot = type * 100 + if (type == 11 || type == 12) buffer[29].toInt() else 0
-                    if (type != 3 && now - (sent[slot] ?: 0L) < (if (type == 0 || type == 6) 15 else 100)) continue
+                    if (type != 3 && now - (sent[slot] ?: 0L) < (if (type == 0 || type == 2 || type == 6 || type == 16) 100 else 500)) continue
                     sent[slot] = now
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     cipher.init(Cipher.ENCRYPT_MODE, secret)
-                    val data = cipher.iv + cipher.doFinal(buffer, 0, packet.length)
+                    val data = cipher.iv + cipher.doFinal(deflate(buffer, packet.length))
                     s.send(mqtt(0x30, text(topic) + data))
                 }
             } catch (e: Exception) {
@@ -86,6 +89,12 @@ class RelayService : Service() {
         return START_NOT_STICKY
     }
 
+    private lateinit var lan: LanServer
+    private fun deflate(data: ByteArray, length: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        DeflaterOutputStream(out).use { it.write(data, 0, length) }
+        return out.toByteArray()
+    }
     private fun text(v: String) = byteArrayOf(0, v.length.toByte()) + v.toByteArray()
 
     private fun mqtt(type: Int, body: ByteArray): ByteString {
@@ -111,6 +120,7 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         running = false
+        lan.close()
         socket?.close()
         ws?.cancel()
         wifiLock?.release()

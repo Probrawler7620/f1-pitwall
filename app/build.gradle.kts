@@ -6,6 +6,7 @@ android {
         val repo = (System.getenv("GITHUB_REPOSITORY") ?: "user/f1-pitwall").split("/")
         buildConfigField("String", "DASH_URL", "\"https://${repo[0].lowercase()}.github.io/${repo[1]}/\"")
     }
+    sourceSets { getByName("main") { assets.srcDirs("../web") } }
     buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
