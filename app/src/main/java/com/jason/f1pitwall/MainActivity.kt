@@ -20,6 +20,11 @@ class MainActivity : Activity() {
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
         if (!prefs.contains("id")) prefs.edit().putString("id", random()).putString("key", random()).apply()
+        val ai = EditText(this).apply {
+            hint = "Strategist API keys (comma separated)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.getString("ai", ""))
+        }
         val link = BuildConfig.DASH_URL + "#" + prefs.getString("id", "") + "." + prefs.getString("key", "")
         val ip = NetworkInterface.getNetworkInterfaces().toList().filter { it.name.startsWith("wlan") }
             .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address }?.hostAddress ?: "connect to Wi-Fi"
@@ -29,7 +34,7 @@ class MainActivity : Activity() {
             text = "In F1 25: UDP On, IP $ip, port 20777, format 2026, 60 Hz\n\nLaptop on the same Wi-Fi: http://$ip:8080"
         }
         fun button(label: String, action: () -> Unit) = Button(this).apply { text = label; setOnClickListener { action() } }
-        val start = button("Start") { startForegroundService(Intent(this, RelayService::class.java)) }
+        val start = button("Start") { prefs.edit().putString("ai", ai.text.toString().trim()).apply(); startForegroundService(Intent(this, RelayService::class.java)) }
         val stop = button("Stop") { stopService(Intent(this, RelayService::class.java)) }
         val share = button("Share pit wall link") {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), "Share"))
@@ -38,7 +43,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
             setPadding(48, 48, 48, 48)
-            listOf(info, start, stop, share, status).forEach { addView(it) }
+            listOf(info, ai, start, stop, share, status).forEach { addView(it) }
         })
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }

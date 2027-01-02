@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.*
 import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString.Companion.toByteString
 import okio.ByteString
 import java.io.ByteArrayOutputStream
@@ -62,6 +64,19 @@ class RelayService : Service() {
             } catch (_: Exception) {}
         }
         offerTopic = "$topic/offer"
+        askTopic = "$topic/ask"
+        val keys = prefs.getString("ai", "")!!.split(',', ' ').filter { it.isNotBlank() }
+        onAsk = { text64 ->
+            thread {
+                try {
+                    val data = android.util.Base64.decode(text64, android.util.Base64.DEFAULT)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, data, 0, 12))
+                    val answer = engine(keys, cipher.doFinal(data, 12, data.size - 12))
+                    ws?.send(mqtt(0x30, text("$topic/reply") + seal(answer.toByteArray(), secret)))
+                } catch (_: Exception) {}
+            }
+        }
         ws = client.newWebSocket(Request.Builder().url("wss://broker.emqx.io:8084/mqtt").header("Sec-WebSocket-Protocol", "mqtt").build(), listener)
         thread {
             try {
@@ -109,6 +124,30 @@ class RelayService : Service() {
     private lateinit var peers: Peers
     private var onOffer: (ByteArray) -> Unit = {}
     private var offerTopic = ""
+    private var askTopic = ""
+    private var onAsk: (ByteArray) -> Unit = {}
+    private var turn = 0
+    private fun engine(keys: List<String>, body: ByteArray): String {
+        if (keys.isEmpty()) return "Add the strategist API key in the phone app, then tap Stop and Start."
+        var error = "No connection to the strategist."
+        repeat(keys.size) {
+            try {
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+                    .header("x-goog-api-key", keys[turn++ % keys.size])
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+                client.newCall(request).execute().use { response ->
+                    val json = JSONObject(response.body!!.string())
+                    if (response.isSuccessful) {
+                        val parts = json.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                        return (0 until parts.length()).joinToString("") { i -> parts.getJSONObject(i).optString("text") }
+                    }
+                    error = "Request refused: " + response.code
+                }
+            } catch (_: Exception) {}
+        }
+        return error
+    }
     private fun seal(data: ByteArray, secret: SecretKeySpec): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret)
@@ -120,7 +159,9 @@ class RelayService : Service() {
         while (m[i].toInt() and 0x80 != 0) i++
         i++
         val n = ((m[i].toInt() and 0xff) shl 8) or (m[i + 1].toInt() and 0xff)
-        if (String(m, i + 2, n) == offerTopic) onOffer(m.copyOfRange(i + 2 + n, m.size))
+        val name = String(m, i + 2, n)
+        val body = m.copyOfRange(i + 2 + n, m.size)
+        if (name == offerTopic) onOffer(body) else if (name == askTopic) onAsk(body)
     }
     private fun deflate(data: ByteArray, length: Int): ByteArray {
         val out = ByteArrayOutputStream()
@@ -147,6 +188,7 @@ class RelayService : Service() {
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) { if (bytes[0] == 0x20.toByte()) {
                 online = true
                 webSocket.send(mqtt(0x82, byteArrayOf(0, 1) + text(offerTopic) + byteArrayOf(0)))
+                webSocket.send(mqtt(0x82, byteArrayOf(0, 2) + text(askTopic) + byteArrayOf(0)))
             } else if ((bytes[0].toInt() and 0xf0) == 0x30) published(bytes.toByteArray()) }
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); drop(webSocket) }
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = drop(webSocket)
