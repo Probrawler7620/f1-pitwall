@@ -17,6 +17,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
         if (!prefs.contains("id")) prefs.edit().putString("id", random()).putString("key", random()).apply()
         val link = BuildConfig.DASH_URL + "#" + prefs.getString("id", "") + "." + prefs.getString("key", "")

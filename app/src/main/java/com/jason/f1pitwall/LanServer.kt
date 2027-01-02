@@ -36,9 +36,9 @@ class LanServer(private val assets: AssetManager) {
                 val out = it.getOutputStream()
                 val key = headers.firstOrNull { h -> h.startsWith("Sec-WebSocket-Key:", true) }?.substringAfter(":")?.trim()
                 if (key == null) {
-                    val name = if (path.startsWith("/tracks.json")) "tracks.json" else "index.html"
-                    val type = if (name == "index.html") "text/html; charset=utf-8" else "application/json"
-                    val body = assets.open(name).readBytes()
+                    val name = if (path.startsWith("/tracks.json")) "tracks.json" else if (Regex("/logos/[a-z]+\\.png").matches(path)) path.drop(1) else "index.html"
+                    val type = if (name == "index.html") "text/html; charset=utf-8" else if (name.endsWith(".png")) "image/png" else "application/json"
+                    val body = try { assets.open(name).readBytes() } catch (_: Exception) { ByteArray(0) }
                     out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
                     out.write(body)
                     return

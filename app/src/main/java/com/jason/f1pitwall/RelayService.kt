@@ -42,7 +42,7 @@ class RelayService : Service() {
 
         @Suppress("DEPRECATION")
         wifiLock = getSystemService(WifiManager::class.java)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "f1:wifi").apply { acquire() }
+            .createWifiLock(if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "f1:wifi").apply { acquire() }
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "f1:cpu").apply { acquire() }
 
@@ -86,7 +86,7 @@ class RelayService : Service() {
                     }
                     status = "UDP packets: ${++count}\nInternet: ${if (online) "connected" else "offline"}\nDirect viewers: ${peers.open()}"
                     val s = ws ?: continue
-                    if (!online || s.queueSize() > 256_000) continue
+                    if (!online || s.queueSize() > 256_000 || peers.open() > 0) continue
                     // 60 Hz for motion and car telemetry, 10 Hz for the rest (per car for history and tyre sets); events always
                     val type = buffer[6].toInt()
                     val slot = type * 100 + if (type == 11 || type == 12) buffer[29].toInt() else 0
